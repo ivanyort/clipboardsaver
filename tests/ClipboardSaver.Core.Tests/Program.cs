@@ -6,6 +6,8 @@ var run = new TestRun();
 using var context = new TestSynchronizationContext();
 context.Run(async () =>
 {
+    await MobileTests.RunAsync(run);
+
     await run.Test("One native image is saved once across sequences, even while its first write is pending", async () =>
     {
         using var blocked = new ManualResetEventSlim(false);
@@ -235,32 +237,99 @@ context.Run(async () =>
         Check.True(source.Images.All(image => image.Disposed));
     });
 
-    await run.Test("Atomic PNG writes never overwrite timestamp collisions", () =>
+    await run.Test("Queued images retain their format and quality without resetting publication identity", async () =>
     {
-        using var directory = new TemporaryDirectory();
-        var store = new PngFileStore();
-        var timestamp = new DateTimeOffset(2026, 9, 9, 14, 35, 22, 123, TimeSpan.FromHours(-3));
-        string first = store.Save(new FakeImage(), directory.Path, timestamp);
-        string second = store.Save(new FakeImage(), directory.Path, timestamp);
-        Check.Equal("2026-09-09_14-35-22-123.png", Path.GetFileName(first));
-        Check.Equal("2026-09-09_14-35-22-123_1.png", Path.GetFileName(second));
-        Check.True(File.ReadAllBytes(first).SequenceEqual(new byte[] { 1, 2, 3 }));
-        Check.Equal(2, Directory.GetFiles(directory.Path).Length);
+        using var blocked = new ManualResetEventSlim(false);
+        var source = new FakeClipboard { ImageIdentity = 10 };
+        var store = new RecordingStore { Block = blocked };
+        var capture = new ClipboardCapture(source, store);
+        capture.Resume("destination");
+        source.Sequence++;
+        await capture.ClipboardChangedAsync();
+        capture.ConfigureOutput(new(ImageFileFormat.Jpeg, 25));
+        source.Sequence++;
+        await capture.ClipboardChangedAsync(); // Metadata on the same publication is still ignored.
+        source.ImageIdentity = 11;
+        source.Sequence++;
+        await capture.ClipboardChangedAsync();
+        capture.ConfigureOutput(new(ImageFileFormat.Jpeg, 95));
+        source.ImageIdentity = 12;
+        source.Sequence++;
+        await capture.ClipboardChangedAsync();
+        capture.ConfigureOutput(new());
+        blocked.Set();
+        await capture.StopAsync();
+        Check.True(store.Options.SequenceEqual(new ImageOutputOptions[] { new(), new(ImageFileFormat.Jpeg, 25), new(ImageFileFormat.Jpeg, 95) }));
+        Check.Equal(1, store.MaxConcurrent);
     });
 
-    await run.Test("Encoding failures remove partial files", () =>
+    foreach (var format in Enum.GetValues<ImageFileFormat>())
+    {
+        await run.Test($"Atomic {format} writes never overwrite timestamp collisions", () =>
+        {
+            using var directory = new TemporaryDirectory();
+            var store = new ImageFileStore();
+            var timestamp = new DateTimeOffset(2026, 9, 9, 14, 35, 22, 123, TimeSpan.FromHours(-3));
+            var options = new ImageOutputOptions(format, 65);
+            var image = new FakeImage();
+            string first = store.Save(image, directory.Path, timestamp, options);
+            string second = store.Save(new FakeImage(), directory.Path, timestamp, options);
+            Check.Equal(options, image.Options);
+            Check.Equal($"2026-09-09_14-35-22-123{options.Extension}", Path.GetFileName(first));
+            Check.Equal($"2026-09-09_14-35-22-123_1{options.Extension}", Path.GetFileName(second));
+            Check.True(File.ReadAllBytes(first).SequenceEqual(new byte[] { 1, 2, 3 }));
+            Check.Equal(2, Directory.GetFiles(directory.Path).Length);
+        });
+
+        await run.Test($"{format} encoding failures remove partial files", () =>
+        {
+            using var directory = new TemporaryDirectory();
+            Check.Throws<IOException>(() => new ImageFileStore().Save(new FakeImage { Fail = true }, directory.Path, DateTimeOffset.Now, new(format)));
+            Check.Equal(0, Directory.GetFiles(directory.Path).Length);
+        });
+
+        await run.Test($"Unavailable output folder for {format} is not silently recreated", () =>
+        {
+            using var directory = new TemporaryDirectory();
+            string missing = Path.Combine(directory.Path, "missing");
+            Check.Throws<DirectoryNotFoundException>(() => new ImageFileStore().Save(new FakeImage(), missing, DateTimeOffset.Now, new(format)));
+            Check.True(!Directory.Exists(missing));
+        });
+    }
+
+    await run.Test("Legacy settings default to PNG and JPEG preferences survive destination changes", () =>
     {
         using var directory = new TemporaryDirectory();
-        Check.Throws<IOException>(() => new PngFileStore().Save(new FakeImage { Fail = true }, directory.Path, DateTimeOffset.Now));
-        Check.Equal(0, Directory.GetFiles(directory.Path).Length);
+        var store = new SettingsStore(directory.Path);
+        File.WriteAllText(store.FilePath, System.Text.Json.JsonSerializer.Serialize(new { Destination = directory.Path }));
+        Check.Equal(new AppSettings(directory.Path), store.Load());
+        Check.Equal(new ImageOutputOptions(), store.Load().GetOutputOptions());
+        foreach (int quality in new[] { 1, 85, 100 })
+        {
+            var expected = new AppSettings(directory.Path, ImageFileFormat.Jpeg, quality);
+            store.Save(expected);
+            Check.Equal(expected, store.Load());
+            var moved = store.Load() with { Destination = Path.Combine(directory.Path, "another") };
+            store.Save(moved);
+            Check.Equal(expected.GetOutputOptions(), store.Load().GetOutputOptions());
+        }
     });
 
-    await run.Test("Unavailable output folder is not silently recreated", () =>
+    await run.Test("Invalid output options are rejected and invalid settings do not replace saved preferences", () =>
     {
         using var directory = new TemporaryDirectory();
-        string missing = Path.Combine(directory.Path, "missing");
-        Check.Throws<DirectoryNotFoundException>(() => new PngFileStore().Save(new FakeImage(), missing, DateTimeOffset.Now));
-        Check.True(!Directory.Exists(missing));
+        var store = new SettingsStore(directory.Path);
+        var expected = new AppSettings(directory.Path, ImageFileFormat.Jpeg, 85);
+        store.Save(expected);
+        foreach (var invalid in new[] { expected with { Format = (ImageFileFormat)99 }, expected with { JpegQuality = 0 }, expected with { JpegQuality = 101 } })
+        {
+            Check.Throws<ArgumentOutOfRangeException>(() => invalid.GetOutputOptions());
+            Check.Throws<InvalidDataException>(() => store.Save(invalid));
+            Check.Equal(expected, store.Load());
+            File.WriteAllText(store.FilePath, System.Text.Json.JsonSerializer.Serialize(invalid));
+            Check.Throws<InvalidDataException>(() => store.Load());
+            store.Save(expected);
+        }
     });
 
     await run.Test("Settings persist Unicode paths and reject damaged or relative configurations", () =>
@@ -281,12 +350,14 @@ context.Run(async () =>
 Console.WriteLine($"{run.Passed} passed; {run.Failed} failed.");
 return run.Failed == 0 ? 0 : 1;
 
-sealed class FakeImage : IPngImage
+sealed class FakeImage : ICapturedImage
 {
+    public ImageOutputOptions? Options { get; private set; }
     public bool Disposed { get; private set; }
     public bool Fail { get; init; }
-    public void WritePng(Stream destination)
+    public void Write(Stream destination, ImageOutputOptions options)
     {
+        Options = options;
         destination.Write(new byte[] { 1, 2, 3 });
         if (Fail) throw new IOException("Test encoding failure");
     }
@@ -316,12 +387,13 @@ sealed class FakeClipboard : IClipboardSource
 
 sealed class RecordingStore : IImageStore
 {
+    public ConcurrentQueue<ImageOutputOptions> Options { get; } = new();
     public ConcurrentQueue<string> Saved { get; } = new();
     public bool Fail { get; init; }
     public ManualResetEventSlim? Block { get; init; }
     public int MaxConcurrent { get; private set; }
     private int concurrent;
-    public string Save(IPngImage image, string directory, DateTimeOffset timestamp)
+    public string Save(ICapturedImage image, string directory, DateTimeOffset timestamp, ImageOutputOptions options)
     {
         int count = Interlocked.Increment(ref concurrent);
         MaxConcurrent = Math.Max(count, MaxConcurrent);
@@ -330,6 +402,7 @@ sealed class RecordingStore : IImageStore
             if (Block is not null && !Block.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
             if (Fail) throw new IOException("Test storage failure");
             Saved.Enqueue(directory);
+            Options.Enqueue(options);
             return directory;
         }
         finally { Interlocked.Decrement(ref concurrent); }

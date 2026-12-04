@@ -11,7 +11,11 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../ClipboardSaver.Core/ClipboardSaver.Core.csproj" />
+    <ProjectReference Include="../ClipboardSaver.Mobile/ClipboardSaver.Mobile.csproj" />
     <EmbeddedResource Include="Assets/clipboard.ico" />
     <InternalsVisibleTo Include="ClipboardSaver.Windows.Tests" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.9.0" />
   </ItemGroup>
 </Project>

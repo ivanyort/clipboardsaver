@@ -80,7 +80,7 @@ internal sealed class WindowsClipboard(nint window) : IClipboardSource
             throw new ClipboardBusyException();
         try
         {
-            IPngImage? image = null;
+            ICapturedImage? image = null;
             nint bitmapHandle = 0;
             // Explorer file copies are deliberately outside the capture scope.
             if (!NativeMethods.IsClipboardFormatAvailable(NativeMethods.CfHDrop))
@@ -99,7 +99,7 @@ internal sealed class WindowsClipboard(nint window) : IClipboardSource
                 if (image is null && NativeMethods.IsClipboardFormatAvailable(NativeMethods.CfBitmap))
                 {
                     if (bitmapHandle == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-                    image = new BitmapPng(Image.FromHbitmap(bitmapHandle));
+                    image = new BitmapImage(Image.FromHbitmap(bitmapHandle));
                 }
             }
             return new ClipboardRead(Sequence, image, bitmapHandle == 0 ? null : (long)bitmapHandle);
@@ -125,21 +125,21 @@ internal sealed class WindowsClipboard(nint window) : IClipboardSource
     }
 }
 
-internal sealed class BitmapPng(Bitmap bitmap) : IPngImage
+internal sealed class BitmapImage(Bitmap bitmap) : ICapturedImage
 {
-    public void WritePng(Stream destination) => bitmap.Save(destination, ImageFormat.Png);
+    public void Write(Stream destination, ImageOutputOptions options) => ImageEncoder.Write(bitmap, destination, options);
     public void Dispose() => bitmap.Dispose();
 }
 
-internal sealed class EncodedPng(byte[] bytes) : IPngImage
+internal sealed class EncodedPng(byte[] bytes) : ICapturedImage
 {
-    public void WritePng(Stream destination)
+    public void Write(Stream destination, ImageOutputOptions options)
     {
         if (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             throw new InvalidDataException("O formato PNG do clipboard é inválido.");
         using var input = new MemoryStream(bytes, writable: false);
         using var image = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: true);
-        image.Save(destination, ImageFormat.Png);
+        ImageEncoder.Write(image, destination, options);
     }
     public void Dispose() { }
 }
@@ -148,7 +148,7 @@ internal static class DibV5
 {
     // GDI's HBITMAP conversion discards alpha. Decode standard 32-bit DIBV5
     // directly when an explicit alpha mask exists; use GDI for other layouts.
-    public static BitmapPng? TryRead(byte[] bytes)
+    public static BitmapImage? TryRead(byte[] bytes)
     {
         if (bytes.Length < 124) return null;
         int header = BitConverter.ToInt32(bytes, 0);
@@ -181,7 +181,7 @@ internal static class DibV5
                 }
             }
             finally { bitmap.UnlockBits(data); }
-            return new BitmapPng(bitmap);
+            return new BitmapImage(bitmap);
         }
         catch { bitmap.Dispose(); throw; }
     }

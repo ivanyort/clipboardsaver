@@ -1,13 +1,13 @@
 namespace ClipboardSaver.Core;
 
-public interface IPngImage : IDisposable
+public interface ICapturedImage : IDisposable
 {
-    void WritePng(Stream destination);
+    void Write(Stream destination, ImageOutputOptions options);
 }
 
 // Optional identity of the native image object. Unlike the clipboard sequence,
 // this survives metadata updates and delayed rendering of the same publication.
-public sealed record ClipboardRead(uint Sequence, IPngImage? Image, long? ImageIdentity = null);
+public sealed record ClipboardRead(uint Sequence, ICapturedImage? Image, long? ImageIdentity = null);
 
 public interface IClipboardSource
 {
@@ -22,7 +22,7 @@ public sealed class ClipboardBusyException : Exception
 
 public interface IImageStore
 {
-    string Save(IPngImage image, string directory, DateTimeOffset timestamp);
+    string Save(ICapturedImage image, string directory, DateTimeOffset timestamp, ImageOutputOptions options);
 }
 
 public sealed record CaptureError(string Message, Exception? Exception, bool Paused);
@@ -33,7 +33,7 @@ public sealed record CaptureError(string Message, Exception? Exception, bool Pau
 /// </summary>
 public sealed class ClipboardCapture(IClipboardSource source, IImageStore store)
 {
-    private sealed record Pending(IPngImage Image, string Directory, DateTimeOffset Timestamp);
+    private sealed record Pending(ICapturedImage Image, string Directory, DateTimeOffset Timestamp, ImageOutputOptions Options);
     private readonly Queue<Pending> queue = new();
     private CancellationTokenSource? pendingRead;
     private Task writing = Task.CompletedTask;
@@ -41,6 +41,7 @@ public sealed class ClipboardCapture(IClipboardSource source, IImageStore store)
     private long? lastAcceptedImage;
     private bool draining;
     private string directory = "";
+    private ImageOutputOptions outputOptions = new();
     private const int QueueLimit = 32;
     private static readonly int[] RetryDelays = [40, 80, 160, 320, 400];
 
@@ -48,6 +49,12 @@ public sealed class ClipboardCapture(IClipboardSource source, IImageStore store)
     public event Action<string>? Saved;
     public event Action<CaptureError>? Error;
     public event Action? StateChanged;
+
+    public void ConfigureOutput(ImageOutputOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        outputOptions = options;
+    }
 
     public void Resume(string destination)
     {
@@ -128,7 +135,7 @@ public sealed class ClipboardCapture(IClipboardSource source, IImageStore store)
                 }
 
                 lastAcceptedImage = result.ImageIdentity;
-                queue.Enqueue(new Pending(result.Image, directory, DateTimeOffset.Now));
+                queue.Enqueue(new Pending(result.Image, directory, DateTimeOffset.Now, outputOptions));
                 if (!draining)
                     writing = DrainAsync();
                 return;
@@ -153,7 +160,7 @@ public sealed class ClipboardCapture(IClipboardSource source, IImageStore store)
                     string path;
                     try
                     {
-                        path = await Task.Run(() => store.Save(item.Image, item.Directory, item.Timestamp));
+                        path = await Task.Run(() => store.Save(item.Image, item.Directory, item.Timestamp, item.Options));
                     }
                     catch (Exception ex)
                     {

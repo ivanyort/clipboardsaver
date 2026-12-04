@@ -322,20 +322,194 @@ internal static class Program
             finally { Registry.CurrentUser.DeleteSubKeyTree(isolatedKey, throwOnMissingSubKey: false); }
         });
 
-        await run.Test("Tray application initializes from settings and saves using the production host", async () =>
+        foreach (var format in Enum.GetValues<ImageFileFormat>())
+        await run.Test($"Tray application loads {format} preferences and saves using the production host", async () =>
         {
             using var root = new TemporaryDirectory();
             string output = Path.Combine(root.Path, "images");
             System.IO.Directory.CreateDirectory(output);
-            new SettingsStore(root.Path).Save(new AppSettings(output));
+            var options = new ImageOutputOptions(format, 40);
+            new SettingsStore(root.Path).Save(new AppSettings(output, format, options.JpegQuality));
             using var app = new TrayApplication(root.Path, new AppLog(root.Path));
             await Task.Delay(150);
             using var bitmap = MakeBitmap();
             Clipboard.SetImage(bitmap);
-            await Check.Eventually(() => System.IO.Directory.GetFiles(output, "*.png").Length == 1);
+            await Check.Eventually(() => System.IO.Directory.GetFiles(output, $"*{options.Extension}").Length == 1);
             // Let the production writer return to the UI context before disposing the host.
             await Task.Delay(100);
         });
+
+        await run.Test("Mobile dialog opens with a QR code and updates it for the selected address", () =>
+        {
+            const string key = "0123456789abcdef0123456789abcdef0123456789abcdef";
+            using var dialog = MobileAddressDialog.Create(key, ["http://192.168.1.23:53781", "http://10.0.0.4:53781"]);
+            var addresses = dialog.Controls.OfType<ComboBox>().Single();
+            var qr = dialog.Controls.OfType<PictureBox>().Single();
+            byte[] RenderedCode()
+            {
+                using var buffer = new MemoryStream();
+                qr.Image!.Save(buffer, ImageFormat.Png);
+                return buffer.ToArray();
+            }
+
+            Check.Equal($"http://192.168.1.23:53781/f/{key}/", (string?)addresses.SelectedItem);
+            var initial = RenderedCode();
+            addresses.SelectedIndex = 1;
+            Check.True(!initial.SequenceEqual(RenderedCode()));
+            addresses.SelectedIndex = 0;
+            Check.True(initial.SequenceEqual(RenderedCode()));
+        });
+
+        await run.Test("Tray starts with receiver off and reuses the bookmarked link after restart", async () =>
+        {
+            using var root = new TemporaryDirectory();
+            string output = Directory.CreateDirectory(Path.Combine(root.Path, "projeto")).FullName;
+            var settings = new SettingsStore(root.Path);
+            settings.Save(new AppSettings(output, ImageFileFormat.Jpeg));
+            int port = 0;
+            Uri? bookmark = null;
+            using var client = new System.Net.Http.HttpClient();
+            for (int launch = 0; launch < 2; launch++)
+            {
+                using var app = new TrayApplication(root.Path, new AppLog(root.Path));
+                await Task.Delay(150);
+                Check.True(app.Receiver is null);
+                await app.StartReceiverAsync([System.Net.IPAddress.Loopback], port);
+                try
+                {
+                    var address = new Uri(app.Receiver!.Addresses.Single());
+                    port = address.Port;
+                    var url = new Uri(address, $"/f/{settings.Load().MobileKey}/");
+                    bookmark ??= url;
+                    Check.Equal(bookmark, url);
+                    Check.True((await client.GetStringAsync(bookmark)).Contains("Fotografar"));
+                }
+                finally { await app.StopReceiverAsync(); }
+                Check.True(app.Receiver is null);
+            }
+        });
+
+        await run.Test("JPEG output preserves new copies and ignores metadata on the same publication", async () =>
+        {
+            using var fixture = new CaptureFixture();
+            fixture.Capture.ConfigureOutput(new(ImageFileFormat.Jpeg, 85));
+            fixture.Start();
+            using var bitmap = MakeBitmap();
+            Clipboard.SetImage(bitmap);
+            await fixture.WaitForFiles(1);
+            int notifications = fixture.Notifications;
+            PutData(fixture.Handle, NativeMethods.RegisterClipboardFormat("ClipboardSaver.JpegTestMetadata"), [1], empty: false);
+            await Check.Eventually(() => fixture.Notifications > notifications);
+            Check.Equal(1, fixture.Files.Length);
+            Clipboard.SetImage(bitmap);
+            await fixture.WaitForFiles(2);
+            await fixture.Capture.StopAsync();
+            foreach (string file in fixture.Files)
+            {
+                Check.Equal(".jpg", Path.GetExtension(file));
+                using var saved = new Bitmap(file);
+                Check.Equal(ImageFormat.Jpeg.Guid, saved.RawFormat.Guid);
+                Check.Equal(bitmap.Size, saved.Size);
+            }
+        });
+
+        await run.Test("PNG clipboard transparency is composited on white when saving JPEG", async () =>
+        {
+            using var fixture = new CaptureFixture();
+            fixture.Capture.ConfigureOutput(new(ImageFileFormat.Jpeg, 100));
+            fixture.Start();
+            using var bitmap = new Bitmap(96, 32, PixelFormat.Format32bppArgb);
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Transparent);
+                using var brush = new SolidBrush(Color.FromArgb(128, 255, 0, 0));
+                graphics.FillRectangle(brush, 32, 0, 32, 32);
+                graphics.FillRectangle(Brushes.Blue, 64, 0, 32, 32);
+            }
+            using var png = new MemoryStream();
+            bitmap.Save(png, ImageFormat.Png);
+            PutData(fixture.Handle, NativeMethods.RegisterClipboardFormat("PNG"), png.ToArray());
+            await fixture.WaitForFiles(1);
+            using var saved = new Bitmap(fixture.Files[0]);
+            Check.Equal(ImageFormat.Jpeg.Guid, saved.RawFormat.Guid);
+            Check.Equal(bitmap.Size, saved.Size);
+            CheckColorNear(Color.White, saved.GetPixel(16, 16));
+            CheckColorNear(Color.FromArgb(255, 127, 127), saved.GetPixel(48, 16));
+            CheckColorNear(Color.Blue, saved.GetPixel(80, 16));
+        });
+
+        await run.Test("DIBV5 clipboard images can be saved as JPEG", async () =>
+        {
+            using var fixture = new CaptureFixture();
+            fixture.Capture.ConfigureOutput(new(ImageFileFormat.Jpeg, 85));
+            fixture.Start();
+            PutData(fixture.Handle, NativeMethods.CfDibV5, MakeDib(-2));
+            await fixture.WaitForFiles(1);
+            using var saved = new Bitmap(fixture.Files[0]);
+            Check.Equal(ImageFormat.Jpeg.Guid, saved.RawFormat.Guid);
+            Check.Equal(new Size(1, 2), saved.Size);
+        });
+
+        await run.Test("JPEG quality changes encoded size and fidelity at the original dimensions", () =>
+        {
+            using var source = new Bitmap(128, 128);
+            var random = new Random(42);
+            for (int y = 0; y < source.Height; y++)
+                for (int x = 0; x < source.Width; x++)
+                {
+                    int value = random.Next(256);
+                    source.SetPixel(x, y, Color.FromArgb(value, value, value));
+                }
+            using var low = new MemoryStream();
+            using var high = new MemoryStream();
+            using var png = new MemoryStream();
+            ImageEncoder.Write(source, low, new(ImageFileFormat.Jpeg, 1));
+            ImageEncoder.Write(source, high, new(ImageFileFormat.Jpeg, 100));
+            ImageEncoder.Write(source, png, new());
+            Check.True(low.Length < high.Length && low.Length < png.Length);
+            low.Position = high.Position = 0;
+            using var lowImage = new Bitmap(low);
+            using var highImage = new Bitmap(high);
+            Check.Equal(ImageFormat.Jpeg.Guid, lowImage.RawFormat.Guid);
+            Check.Equal(source.Size, lowImage.Size);
+            Check.Equal(source.Size, highImage.Size);
+            long lowError = 0, highError = 0;
+            for (int y = 0; y < source.Height; y++)
+                for (int x = 0; x < source.Width; x++)
+                {
+                    int expected = source.GetPixel(x, y).R;
+                    int lowDifference = expected - lowImage.GetPixel(x, y).R;
+                    int highDifference = expected - highImage.GetPixel(x, y).R;
+                    lowError += lowDifference * lowDifference;
+                    highError += highDifference * highDifference;
+                }
+            Check.True(highError < lowError);
+        });
+
+        await run.Test("Image settings dialog restores preferences and enables quality only for JPEG", () =>
+        {
+            using var dialog = new ImageSettingsDialog(new(ImageFileFormat.Jpeg, 73));
+            var format = (ComboBox)dialog.Controls.Find("ImageFormat", true).Single();
+            var quality = (NumericUpDown)dialog.Controls.Find("JpegQuality", true).Single();
+            Check.Equal(new ImageOutputOptions(ImageFileFormat.Jpeg, 73), dialog.OutputOptions);
+            Check.True(quality.Enabled);
+            format.SelectedIndex = 0;
+            Check.True(!quality.Enabled);
+            Check.Equal(ImageFileFormat.Png, dialog.OutputOptions.Format);
+            format.SelectedIndex = 1;
+            Check.Equal(73, dialog.OutputOptions.JpegQuality);
+            Check.Equal(1m, quality.Minimum);
+            Check.Equal(100m, quality.Maximum);
+            Check.Equal(DialogResult.OK, ((Button)dialog.AcceptButton!).DialogResult);
+            Check.Equal(DialogResult.Cancel, ((Button)dialog.CancelButton!).DialogResult);
+        });
+    }
+
+    private static void CheckColorNear(Color expected, Color actual)
+    {
+        Check.Equal(255, (int)actual.A);
+        Check.True(Math.Abs(expected.R - actual.R) <= 5 && Math.Abs(expected.G - actual.G) <= 5 && Math.Abs(expected.B - actual.B) <= 5,
+            $"Expected near {expected}; got {actual}.");
     }
 
     private static Bitmap MakeBitmap()
@@ -410,14 +584,15 @@ internal sealed class CaptureFixture : IDisposable
     public ClipboardCapture Capture { get; }
     public List<CaptureError> Errors { get; } = [];
     public string Directory => temporary.Path;
-    public string[] Files => System.IO.Directory.GetFiles(Directory, "*.png");
+    public string[] Files => System.IO.Directory.GetFiles(Directory, "*.png")
+        .Concat(System.IO.Directory.GetFiles(Directory, "*.jpg")).ToArray();
     public nint Handle => listener.Handle;
     public int Notifications { get; private set; }
     private int completed;
 
     public CaptureFixture()
     {
-        Capture = new ClipboardCapture(new WindowsClipboard(listener.Handle), new PngFileStore());
+        Capture = new ClipboardCapture(new WindowsClipboard(listener.Handle), new ImageFileStore());
         listener.Updated += OnUpdated;
         Capture.Error += error => Errors.Add(error);
         Capture.Saved += _ => completed++;

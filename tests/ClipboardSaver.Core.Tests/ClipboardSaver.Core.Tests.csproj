@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/ClipboardSaver.Core/ClipboardSaver.Core.csproj" />
+    <ProjectReference Include="../../src/ClipboardSaver.Mobile/ClipboardSaver.Mobile.csproj" />
     <Compile Include="../TestSupport.cs" Link="TestSupport.cs" />
   </ItemGroup>
 </Project>

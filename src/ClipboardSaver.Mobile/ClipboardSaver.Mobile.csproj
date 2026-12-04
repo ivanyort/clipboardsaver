@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../ClipboardSaver.Core/ClipboardSaver.Core.csproj" />
+    <EmbeddedResource Include="Receiver.html" />
+  </ItemGroup>
+</Project>
