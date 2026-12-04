@@ -3,6 +3,7 @@ using ClipboardSaver.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -13,7 +14,7 @@ public sealed class PhotoReceiver : IAsyncDisposable
 {
     public const int Port = 53781;
     private const int MaxPhotoBytes = 32 * 1024 * 1024;
-    private static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(2);
+    private const long MaxVideoBytes = 2L * 1024 * 1024 * 1024;
     private static readonly string Page = ReadPage();
     private readonly WebApplication server;
     private readonly string path;
@@ -84,7 +85,8 @@ public sealed class PhotoReceiver : IAsyncDisposable
             await response.WriteAsJsonAsync(new { pasta = FolderName(destination()) });
             return;
         }
-        if (!HttpMethods.IsPost(request.Method) || route != path + "/foto")
+        bool video = route == path + "/video";
+        if (!HttpMethods.IsPost(request.Method) || (!video && route != path + "/foto"))
         {
             response.StatusCode = 404;
             return;
@@ -92,14 +94,14 @@ public sealed class PhotoReceiver : IAsyncDisposable
 
         if (Interlocked.CompareExchange(ref uploading, 1, 0) != 0)
         {
-            await ErrorAsync(response, 429, "Há outra foto em envio. Tente novamente.");
+            await ErrorAsync(response, 429, "Há outro envio em andamento. Tente novamente.");
             return;
         }
-        try { await ReceiveAsync(context); }
+        try { await ReceiveAsync(context, video); }
         finally { Volatile.Write(ref uploading, 0); }
     }
 
-    private async Task ReceiveAsync(HttpContext context)
+    private async Task ReceiveAsync(HttpContext context, bool video)
     {
         var response = context.Response;
         var directory = destination();
@@ -108,23 +110,33 @@ public sealed class PhotoReceiver : IAsyncDisposable
             await ErrorAsync(response, 409, "Escolha a pasta de destino no computador.");
             return;
         }
-        if (context.Request.ContentLength > MaxPhotoBytes)
+        long limit = video ? MaxVideoBytes : MaxPhotoBytes;
+        string tooLarge = video ? "O vídeo excede o limite de 2 GiB." : "A foto excede o limite de 32 MiB.";
+        if (context.Request.ContentLength > limit)
         {
-            await ErrorAsync(response, 413, "A foto excede o limite de 32 MiB.");
+            await ErrorAsync(response, 413, tooLarge);
             return;
         }
+        if (video)
+            context.Features.GetRequiredFeature<IHttpMaxRequestBodySizeFeature>().MaxRequestBodySize = limit;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        timeout.CancelAfter(UploadTimeout);
-        using var data = new MemoryStream((int)(context.Request.ContentLength ?? 0));
+        timeout.CancelAfter(TimeSpan.FromMinutes(video ? 30 : 2));
         try
         {
-            await context.Request.Body.CopyToAsync(data, timeout.Token);
-            timeout.Token.ThrowIfCancellationRequested();
+            if (video)
+                await store.SaveVideoAsync(context.Request.Body, directory, DateTimeOffset.Now, timeout.Token);
+            else
+            {
+                using var data = new MemoryStream((int)(context.Request.ContentLength ?? 0));
+                await context.Request.Body.CopyToAsync(data, timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
+                store.SavePhoto(data.GetBuffer().AsMemory(0, (int)data.Length), directory, DateTimeOffset.Now);
+            }
         }
         catch (BadHttpRequestException ex)
         {
-            await ErrorAsync(response, ex.StatusCode, ex.StatusCode == 413 ? "A foto excede o limite de 32 MiB." : "Envio incompleto.");
+            await ErrorAsync(response, ex.StatusCode, ex.StatusCode == 413 ? tooLarge : "Envio incompleto.");
             return;
         }
         catch (OperationCanceledException)
@@ -133,13 +145,10 @@ public sealed class PhotoReceiver : IAsyncDisposable
                 await ErrorAsync(response, 408, "Tempo de envio esgotado.");
             return;
         }
-        catch (IOException)
+        catch (IOException) when (context.RequestAborted.IsCancellationRequested)
         {
-            await ErrorAsync(response, 400, "O envio da foto foi interrompido.");
             return;
         }
-
-        try { store.SavePhoto(data.GetBuffer().AsMemory(0, (int)data.Length), directory, DateTimeOffset.Now); }
         catch (InvalidDataException ex)
         {
             await ErrorAsync(response, 415, ex.Message);
@@ -148,7 +157,7 @@ public sealed class PhotoReceiver : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             storageError(ex);
-            await ErrorAsync(response, 503, "Falha ao gravar a foto. Verifique a pasta de destino no computador.");
+            await ErrorAsync(response, 503, "Falha ao salvar o arquivo. Verifique a pasta de destino no computador.");
             return;
         }
 

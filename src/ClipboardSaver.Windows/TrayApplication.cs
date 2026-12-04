@@ -23,7 +23,7 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly ToolStripMenuItem imageSettings = new("Formato e qualidade…");
     private readonly ToolStripMenuItem lastErrorItem = new("Ver último erro") { Enabled = false };
     private readonly ImageFileStore fileStore = new();
-    private readonly ToolStripMenuItem receivePhotos = new("Receber fotos do celular");
+    private readonly ToolStripMenuItem receivePhotos = new("Receber fotos e vídeos do celular");
     private readonly ToolStripMenuItem mobileAddress = new("Mostrar QR Code para o celular…") { Enabled = false };
     internal PhotoReceiver? Receiver { get; private set; }
     private Task receiverTransition = Task.CompletedTask;
@@ -190,7 +190,7 @@ internal sealed class TrayApplication : ApplicationContext
         }
         catch (Exception ex)
         {
-            ReportError($"Falha no recebimento de fotos do celular. {ex.Message}", ex);
+            ReportError($"Falha no recebimento de arquivos do celular. {ex.Message}", ex);
         }
         finally
         {
@@ -210,7 +210,7 @@ internal sealed class TrayApplication : ApplicationContext
         }
         var candidate = new PhotoReceiver(addresses, port,
             settings.MobileKey!, () => settings.Destination, fileStore,
-            ex => dispatcher.BeginInvoke(() => ReportError("Não foi possível salvar a foto do celular.", ex)));
+            ex => dispatcher.BeginInvoke(() => ReportError("Não foi possível salvar o arquivo do celular.", ex)));
         try { await candidate.StartAsync(); }
         catch
         {

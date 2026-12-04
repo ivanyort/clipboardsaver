@@ -2,27 +2,35 @@
 <html lang="pt-BR">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fotografar · Clipboard Saver</title>
+<title>Fotos e vídeos · Clipboard Saver</title>
 <style>
 :root { color-scheme: light dark; font: 110% system-ui, sans-serif }
 main { max-width: 24rem; margin: 12vh auto; padding: 1rem }
 h1 { font-size: 1.5rem }
 button { font: inherit; background: #2055a0; color: white; border: 0; border-radius: .5rem; padding: .85rem 2rem }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem }
+.secondary { background: transparent; border: 1px solid currentColor; color: inherit }
 button:disabled { opacity: .65 }
 p { overflow-wrap: anywhere }
 </style>
 <main>
 <h1>Clipboard Saver</h1>
 <p>Pasta de destino: <strong id="folder">Consultando…</strong></p>
-<button id="take" type="button">Fotografar</button>
+<div class="actions">
+  <button id="take" type="button">Fotografar</button>
+  <button id="record" type="button">Gravar vídeo</button>
+  <button id="choose" class="secondary" type="button">Escolher vídeo</button>
+</div>
 <input id="photo" type="file" accept="image/*" capture="environment" hidden>
+<input id="recording" type="file" accept="video/*" capture="environment" hidden>
+<input id="library" type="file" accept="video/*" hidden>
 <p id="status" role="status"></p>
 </main>
 <script>
 const endpoint = location.pathname.replace(/\/$/, '');
 const folder = document.querySelector('#folder');
-const take = document.querySelector('#take');
-const photo = document.querySelector('#photo');
+const buttons = document.querySelectorAll('button');
+let sending = false;
 const statusText = document.querySelector('#status');
 
 let refreshing = false;
@@ -41,25 +49,51 @@ async function refresh() {
 }
 addEventListener('pageshow', refresh);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-setInterval(() => { if (!document.hidden && !take.disabled) refresh(); }, 5000);
-take.onclick = () => { photo.value = ''; photo.click(); };
-photo.onchange = async () => {
-  const file = photo.files[0];
-  if (!file) return;
-  take.disabled = true;
-  statusText.textContent = 'Enviando…';
-  try {
-    const response = await fetch(endpoint + '/foto', { method: 'POST', body: file });
-    const result = await response.json();
-    statusText.textContent = response.status === 201
-      ? 'Foto salva em ' + result.pasta + '.'
-      : result.erro || 'Falha no envio.';
-  } catch {
-    statusText.textContent = 'Não foi possível confirmar a gravação. Confira a pasta no computador antes de enviar novamente.';
-  } finally {
-    take.disabled = false;
-    refresh();
+setInterval(() => { if (!document.hidden && !sending) refresh(); }, 5000);
+function connect(buttonId, inputId, kind) {
+  const input = document.getElementById(inputId);
+  document.getElementById(buttonId).onclick = () => {
+    input.value = '';
+    input.click();
+  };
+  input.onchange = () => {
+    if (input.files.length && !sending) send(input.files[0], kind);
+  };
+}
+
+function send(file, kind) {
+  const video = kind === 'video';
+  if (file.size > (video ? 2 * 1024 ** 3 : 32 * 1024 ** 2)) {
+    statusText.textContent = video ? 'O vídeo excede o limite de 2 GiB.' : 'A foto excede o limite de 32 MiB.';
+    return;
   }
-};
+  sending = true;
+  buttons.forEach(button => button.disabled = true);
+  statusText.textContent = 'Enviando…';
+  const request = new XMLHttpRequest();
+  request.open('POST', endpoint + '/' + kind);
+  request.responseType = 'json';
+  request.upload.onprogress = event => {
+    if (event.lengthComputable) statusText.textContent = 'Enviando… ' + Math.floor(100 * event.loaded / event.total) + '%';
+  };
+  request.upload.onload = () => { statusText.textContent = 'Aguardando confirmação do computador…'; };
+  const uncertain = 'Não foi possível confirmar a gravação. Confira a pasta no computador antes de enviar novamente.';
+  request.onload = () => {
+    const result = request.response;
+    statusText.textContent = request.status === 201 && result?.pasta
+      ? (video ? 'Vídeo salvo em ' : 'Foto salva em ') + result.pasta + '.'
+      : result?.erro || uncertain;
+  };
+  request.onerror = request.onabort = () => { statusText.textContent = uncertain; };
+  request.onloadend = () => {
+    sending = false;
+    buttons.forEach(button => button.disabled = false);
+    refresh();
+  };
+  request.send(file);
+}
+connect('take', 'photo', 'foto');
+connect('record', 'recording', 'video');
+connect('choose', 'library', 'video');
 </script>
 </html>

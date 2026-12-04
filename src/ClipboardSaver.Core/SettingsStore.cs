@@ -11,7 +11,7 @@ public sealed record AppSettings(string? Destination = null, ImageFileFormat For
         if (Destination is not null && !Path.IsPathFullyQualified(Destination))
             throw new InvalidDataException("A pasta configurada precisa ter um caminho absoluto.");
         if (MobileKey is not null && (MobileKey.Length != 48 || !MobileKey.All(char.IsAsciiHexDigit)))
-            throw new InvalidDataException("Chave de recebimento de fotos inválida.");
+            throw new InvalidDataException("Chave de recebimento de arquivos inválida.");
         try { _ = GetOutputOptions(); }
         catch (ArgumentOutOfRangeException ex)
         {

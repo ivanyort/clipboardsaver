@@ -28,7 +28,7 @@ internal static class MobileAddressDialog
     {
         var dialog = new Form
         {
-            Text = "Receber fotos do celular",
+            Text = "Receber fotos e vídeos do celular",
             StartPosition = FormStartPosition.CenterScreen,
             AutoScaleMode = AutoScaleMode.Dpi,
             FormBorderStyle = FormBorderStyle.FixedDialog,
@@ -42,7 +42,7 @@ internal static class MobileAddressDialog
         };
         var qr = new PictureBox
         {
-            AccessibleName = "QR Code para abrir a página de fotos",
+            AccessibleName = "QR Code para abrir a página de fotos e vídeos",
             Bounds = new Rectangle(160, 60, 305, 305),
             BackColor = Color.White, SizeMode = PictureBoxSizeMode.CenterImage
         };

@@ -92,6 +92,68 @@ internal static class MobileTests
             }
         });
 
+        await run.Test("Phone videos keep their bytes and container regardless of the declared MIME type", async () =>
+        {
+            using var root = new TemporaryDirectory();
+            await using var receiver = new PhotoReceiver([IPAddress.Loopback], 0, Key,
+                () => root.Path, new ImageFileStore(), _ => { });
+            await receiver.StartAsync();
+            using var client = Client(receiver);
+            string page = await client.GetStringAsync("");
+            Check.True(page.Contains("Gravar vídeo") && page.Contains("Escolher vídeo"));
+            (byte[] bytes, string extension)[] samples =
+            [
+                ("\0\0\0\u0010ftypisom\0\0\0\0"u8.ToArray(), ".mp4"),
+                ("\0\0\0\u0010ftypqt  \0\0\0\0"u8.ToArray(), ".mov"),
+                ("\0\0\0\u0010ftyp3gp6\0\0\0\0"u8.ToArray(), ".3gp"),
+                (Convert.FromHexString("1A45DFA39F428681014282847765626D"), ".webm")
+            ];
+            foreach (var (bytes, extension) in samples)
+            {
+                using var body = new ByteArrayContent(bytes);
+                body.Headers.ContentType = new("application/octet-stream");
+                using var saved = await client.PostAsync("video", body);
+                Check.Equal(HttpStatusCode.Created, saved.StatusCode);
+                Check.True(File.ReadAllBytes(Directory.GetFiles(root.Path, "*" + extension).Single()).SequenceEqual(bytes));
+            }
+            using var invalid = await client.PostAsync("video", new ByteArrayContent(Png));
+            Check.Equal(HttpStatusCode.UnsupportedMediaType, invalid.StatusCode);
+            using var wrongKey = await client.PostAsync("/f/outra-chave/video", new ByteArrayContent(samples[0].bytes));
+            Check.Equal(HttpStatusCode.NotFound, wrongKey.StatusCode);
+            Check.Equal(samples.Length, Directory.GetFiles(root.Path).Length);
+        });
+
+        await run.Test("Partial video is streamed to its original folder, cleaned on disconnect and never acknowledged", async () =>
+        {
+            using var first = new TemporaryDirectory();
+            using var second = new TemporaryDirectory();
+            string destination = first.Path;
+            await using var receiver = new PhotoReceiver([IPAddress.Loopback], 0, Key,
+                () => Volatile.Read(ref destination), new ImageFileStore(), _ => { });
+            await receiver.StartAsync();
+            using var client = Client(receiver);
+            var uri = new Uri(client.BaseAddress!, "video");
+            byte[] block = new byte[128 * 1024];
+            "\0\0\0\u0010ftypmp42\0\0\0\0"u8.CopyTo(block);
+            using (var sender = new TcpClient())
+            {
+                await sender.ConnectAsync(uri.Host, uri.Port);
+                var stream = sender.GetStream();
+                string headers = $"POST {uri.AbsolutePath} HTTP/1.1\r\nHost: {uri.Authority}\r\nContent-Length: {2 * block.Length}\r\n\r\n";
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(headers));
+                await stream.WriteAsync(block);
+                await Check.Eventually(() => Directory.GetFiles(first.Path, "*.tmp").Any(p => new FileInfo(p).Length > 0));
+                Volatile.Write(ref destination, second.Path);
+                using var busy = await client.PostAsync("foto", new ByteArrayContent(Png));
+                Check.Equal(HttpStatusCode.TooManyRequests, busy.StatusCode);
+                Check.Equal(0, Directory.GetFiles(first.Path, "*.mp4").Length);
+            }
+            await Check.Eventually(() => Directory.GetFiles(first.Path).Length == 0);
+            using var saved = await client.PostAsync("video", new ByteArrayContent(block));
+            Check.Equal(HttpStatusCode.Created, saved.StatusCode);
+            Check.True(File.ReadAllBytes(Directory.GetFiles(second.Path, "*.mp4").Single()).SequenceEqual(block));
+        });
+
         await run.Test("An occupied port fails startup and a fresh receiver can later use the same address", async () =>
         {
             using var root = new TemporaryDirectory();

@@ -1,6 +1,6 @@
 # Clipboard Saver
 
-Aplicativo para Windows que salva automaticamente imagens da área de transferência em uma pasta escolhida. Roda em segundo plano com ícone na bandeja e também pode receber fotos de um celular pela rede local.
+Aplicativo para Windows que salva automaticamente imagens da área de transferência em uma pasta escolhida. Roda em segundo plano com ícone na bandeja e também pode receber fotos e vídeos de um celular pela rede local.
 
 ## Usar no Windows
 
@@ -17,7 +17,7 @@ Procure o ícone de prancheta na bandeja, inclusive na área de ícones ocultos.
 | Abrir pasta | Abre o destino no Explorador; também disponível por duplo clique no ícone. |
 | Formato e qualidade | Escolhe PNG ou JPEG e a qualidade JPEG de 1 a 100; memoriza a preferência. |
 | Pausar / Retomar captura | Controla a captura de novas imagens. |
-| Receber fotos do celular | Liga ou desliga o receptor na rede local. Começa desligado a cada execução. |
+| Receber fotos e vídeos do celular | Liga ou desliga o receptor na rede local. Começa desligado a cada execução. |
 | Mostrar QR Code para o celular | Reabre o QR Code e permite copiar o endereço enquanto o receptor estiver ligado. |
 | Iniciar com o Windows | Ativa ou remove a inicialização no login do usuário atual. Desativada inicialmente. |
 | Ver último erro | Mostra os detalhes do último problema ocorrido nesta execução. |
@@ -36,16 +36,16 @@ Somente imagens disponíveis diretamente no clipboard são capturadas. Texto, li
 
 Na leitura do clipboard, PNG é priorizado; bitmap e DIBV5 também são aceitos, independentemente do formato de saída escolhido. Ao salvar em PNG, a transparência é preservada em fontes PNG e DIBV5 de 32 bits com máscara alfa explícita padrão. Outros bitmaps usam a conversão GDI do Windows, que pode não fornecer transparência.
 
-## Receber fotos do celular
+## Receber fotos e vídeos do celular
 
-1. Conecte o celular e o computador à mesma rede. O computador pode usar cabo ou Wi-Fi. Na bandeja, ative **Receber fotos do celular**. Se ainda faltar um destino, escolha a pasta.
+1. Conecte o celular e o computador à mesma rede. O computador pode usar cabo ou Wi-Fi. Na bandeja, ative **Receber fotos e vídeos do celular**. Se ainda faltar um destino, escolha a pasta.
 2. Aponte a câmera do celular para o QR Code exibido no computador e toque no link. Guarde a página nos favoritos. Se ela não abrir, escolha outro endereço na lista e escaneie o novo código. A opção com o nome do computador permite manter o favorito quando o IP mudar, se a rede resolver esse nome.
-3. Confira o nome da pasta, toque em **Fotografar** e confirme a foto no seletor do celular. O envio começa automaticamente. O navegador pode oferecer a câmera ou o seletor de imagens, dependendo do aparelho.
-4. Aguarde **Foto salva em…**. A pasta indicada é aquela em que o arquivo já foi gravado. Se a conexão cair antes da confirmação, confira a pasta antes de reenviar.
+3. Confira a pasta e toque em **Fotografar** ou **Gravar vídeo**. Para enviar uma gravação da galeria, toque em **Escolher vídeo**. Ao confirmar no seletor do celular, o envio começa automaticamente. A abertura direta da câmera depende do navegador.
+4. Acompanhe a porcentagem de envio e aguarde **Foto salva em…** ou **Vídeo salvo em…**. A pasta indicada é aquela em que o arquivo já foi gravado. Se a conexão cair antes da confirmação, confira a pasta antes de reenviar.
 
-O aplicativo recebe uma foto por vez, de até 32 MiB, em JPEG, PNG, WebP, HEIC, HEIF ou AVIF. A extensão é identificada pelo conteúdo. Os bytes e os metadados entregues pelo navegador são preservados, inclusive quando **Formato e qualidade** indica JPEG para o clipboard. Cada envio usa a pasta selecionada quando começa. Você pode trocar de projeto com a página aberta e pausar o clipboard enquanto recebe fotos.
+O aplicativo aceita um envio por vez. Fotos podem ter até 32 MiB em JPEG, PNG, WebP, HEIC, HEIF ou AVIF. Vídeos podem ter até 2 GiB em MP4, MOV (QuickTime com cabeçalho `ftyp`), WebM ou 3GP. O tempo máximo de transferência é de 2 minutos para fotos e 30 minutos para vídeos. A extensão é identificada pelo conteúdo. Os bytes e os metadados entregues pelo navegador são preservados, inclusive quando **Formato e qualidade** indica JPEG para o clipboard. Cada envio usa a pasta selecionada quando começa. Você pode trocar de projeto com a página aberta e pausar o clipboard enquanto recebe fotos ou vídeos.
 
-O link inclui uma chave reutilizável que permite enviar fotos enquanto o receptor estiver ligado. Use uma rede de confiança, pois o transporte é HTTP. Se o Firewall do Windows solicitar acesso, permita o aplicativo na rede privada. A conexão usa a porta TCP 53781 e exige que os aparelhos possam se comunicar entre si. Redes de convidados podem impedir essa comunicação. Se mudar de rede com o receptor ligado, desligue-o e ligue-o novamente para atualizar os endereços.
+O link inclui uma chave reutilizável que permite enviar fotos e vídeos enquanto o receptor estiver ligado. Use uma rede de confiança, pois o transporte é HTTP. Se o Firewall do Windows solicitar acesso, permita o aplicativo na rede privada. A conexão usa a porta TCP 53781 e exige que os aparelhos possam se comunicar entre si. Redes de convidados podem impedir essa comunicação. Se mudar de rede com o receptor ligado, desligue-o e ligue-o novamente para atualizar os endereços.
 
 Desmarque a opção na bandeja para fechar o receptor. Ao reabrir o Clipboard Saver, ative-a novamente para usar o mesmo favorito.
 
@@ -83,7 +83,7 @@ A publicação fica em `artifacts/win-x64/ClipboardSaver.exe`. Copie esse arquiv
 ## Arquitetura e tratamento de falhas
 
 - `src/ClipboardSaver.Core`: controle de captura, cancelamento e repetição de leituras, fila de gravação, opções de saída, nomes únicos e configurações JSON. `ICapturedImage` recebe opções imutáveis de formato e qualidade; `ImageFileStore` escolhe a extensão e grava sem sobrescrever. Não depende de Windows Forms.
-- `src/ClipboardSaver.Mobile`: servidor HTTP Kestrel e página incorporada ao executável. A cada envio, consulta o destino no host e entrega os bytes ao mesmo gravador atômico usado pelo clipboard. Um envio em andamento pode terminar ao desligar o receptor.
+- `src/ClipboardSaver.Mobile`: servidor HTTP Kestrel e página incorporada ao executável. A cada envio, consulta o destino no host e entrega os bytes ao mesmo gravador atômico usado pelo clipboard. Vídeos são recebidos em blocos em um arquivo temporário na pasta escolhida e renomeados após a gravação. Um envio em andamento pode terminar ao desligar o receptor.
 - `src/ClipboardSaver.Windows`: interface da bandeja, janela de formato e qualidade, integração nativa com clipboard, codificação PNG/JPEG, registro de inicialização e logs.
 - `tests`: executáveis de teste que retornam código diferente de zero quando há falha, sem dependências de frameworks externos.
 
@@ -123,7 +123,7 @@ Ainda faça esta verificação visual ao instalar na sua sessão:
 1. Confirme seleção da pasta, menu da bandeja, pausa/retomada e abertura do Explorador.
 2. Copie imagens pelo aplicativo de recorte, navegador e Paint e confira os PNGs. Em **Formato e qualidade**, selecione JPEG, experimente qualidades diferentes e confira os arquivos `.jpg`; verifique também uma imagem transparente. Cancele uma alteração e confirme que a configuração anterior permanece.
 3. Reabra para confirmar a pasta, o formato e a qualidade lembrados; troque a pasta e confirme que o formato permanece. Abra uma segunda vez para confirmar o aviso de instância existente.
-4. Com o celular na mesma rede, leia o QR Code com a câmera, abra o link, fotografe e confira a confirmação e o arquivo no destino. Troque a pasta pela bandeja e envie outra foto usando a página já aberta. Reabra o aplicativo e confira que o favorito volta a funcionar após ativar o receptor.
+4. Com o celular na mesma rede, leia o QR Code com a câmera, abra o link, fotografe, grave um vídeo e confira a confirmação e o arquivo no destino. Troque a pasta pela bandeja e envie outra foto usando a página já aberta. Reabra o aplicativo e confira que o favorito volta a funcionar após ativar o receptor.
 5. Ative a inicialização automática e confirme o funcionamento no próximo login; depois desative se não desejar mantê-la.
 
 Os testes automatizados não encerram sua sessão, não abrem navegador/Paint e não comprovam a aparência do ícone na bandeja da sua sessão interativa.
